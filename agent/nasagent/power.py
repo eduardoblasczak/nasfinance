@@ -44,7 +44,7 @@ def on_new_job(state: PcState) -> Action:
     """Chegou uma mensagem que precisa do modelo."""
     if not state.online:
         return Action.WAKE
-    # PC ligado: o worker que ja roda la puxa a fila sozinho. Se a GPU esta ocupada, o trabalho
+    # PC ligado: o bot chama o Ollama na proxima volta do loop. Se a GPU esta ocupada, o trabalho
     # espera na fila (ver `can_load_model`), nunca disputa a VRAM com um jogo.
     return Action.NOTHING
 
@@ -55,7 +55,7 @@ def can_load_model(state: PcState) -> bool:
 
 
 def after_job(state: PcState, now: datetime) -> Action:
-    """Decide o que fazer quando o worker fica sem trabalho."""
+    """Decide o que fazer com o PC quando a fila fica vazia."""
     if not state.online or not state.queue_empty:
         return Action.NOTHING
     if state.last_job_finished_at is None or now - state.last_job_finished_at < IDLE_BEFORE_SHUTDOWN:
