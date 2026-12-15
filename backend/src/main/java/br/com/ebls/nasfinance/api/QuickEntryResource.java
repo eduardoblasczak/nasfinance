@@ -13,9 +13,11 @@ import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
 import jakarta.validation.Valid;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -50,6 +52,19 @@ public class QuickEntryResource {
     public Response create(@Valid QuickEntryRequest request) {
         TransactionDto created = service.quickEntry(request);
         return Response.status(Response.Status.CREATED).entity(created).build();
+    }
+
+    /**
+     * Desfaz um lancamento feito por este canal (botao "Desfazer" do bot).
+     * <p>
+     * So vale para lancamentos de origem SHORTCUT criados ha menos de 24
+     * horas; fora disso responde 404 ou 409 e o apagar fica com a interface web.
+     */
+    @DELETE
+    @Path("/{id}")
+    public Response undo(@PathParam("id") Long id) {
+        service.undoQuickEntry(id);
+        return Response.noContent().build();
     }
 
     /**

@@ -1,6 +1,7 @@
 package br.com.ebls.nasfinance.service;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
@@ -158,6 +159,21 @@ public class TransactionService {
         if (!deleted) {
             throw BusinessException.notFound("Transacao " + id + " nao encontrada");
         }
+        events.fire(TransactionEvent.deleted(id));
+    }
+
+    /**
+     * Desfaz um lancamento rapido (botao "Desfazer" do bot).
+     * <p>
+     * Separado de {@link #delete(Long)} porque o canal rapido usa um token
+     * estatico: as condicoes ficam em {@link QuickEntryUndoRule}.
+     */
+    @Transactional
+    public void undoQuickEntry(Long id) {
+        Transaction transaction = Transaction.<Transaction>findByIdOptional(id)
+                .orElseThrow(() -> BusinessException.notFound("Lancamento rapido " + id + " nao encontrado"));
+        QuickEntryUndoRule.check(id, transaction.source, transaction.createdAt, OffsetDateTime.now());
+        transaction.delete();
         events.fire(TransactionEvent.deleted(id));
     }
 
