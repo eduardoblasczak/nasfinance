@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from nasagent.fastpath import EXPENSE, INCOME, Options, Proposal, Unresolved, resolve
+from nasagent.fastpath import EXPENSE, INCOME, Options, Proposal, Unresolved, amounts_in, resolve
 
 # Nomes ficticios, no formato de GET /api/v1/quick-entry/options.
 OPTIONS = Options(
@@ -63,6 +63,14 @@ class MatchTest(unittest.TestCase):
         self.assertIsNone(ok("gastei 50 nubank").category)
         self.assertEqual(why("gastei 50 no mercado"), "conta nao informada")
         self.assertEqual(ok("gastei 50 no mercado", default_account="Nubank").account, "Nubank")
+
+    def test_missing_account_keeps_the_rest_for_the_buttons(self):
+        partial = resolve("gastei 50 no mercado", NOON, OPTIONS).partial
+        self.assertEqual((partial.amount, partial.category, partial.account), (Decimal("50.00"), "Mercado", None))
+        self.assertIsNone(resolve("50 e 30 nubank", NOON, OPTIONS).partial)
+
+    def test_amounts_in_lists_every_number(self):
+        self.assertEqual(amounts_in("paguei 1.234,56 e 30"), [Decimal("1234.56"), Decimal("30")])
 
     def test_income_words_switch_flow_and_category_list(self):
         entry = ok("recebi 1.500 de salário na conta corrente")
