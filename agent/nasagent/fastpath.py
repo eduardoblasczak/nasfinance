@@ -78,9 +78,26 @@ class Proposal:
 
 @dataclass(frozen=True)
 class Unresolved:
-    """O caminho rapido nao decide; `reason` diz o que faltou."""
+    """O caminho rapido nao decide; `reason` diz o que faltou.
+
+    Quando so falta a conta, `partial` traz o resto do lancamento (com
+    `account=None`), para o bot perguntar a conta com botoes sem chamar a IA.
+    """
 
     reason: str
+    partial: Proposal | None = None
+
+
+NEEDS_ACCOUNT = "conta nao informada"
+
+
+def amounts_in(text: str) -> list[Decimal | None]:
+    """Todos os valores escritos na mensagem; None onde o formato nao e reconhecido.
+
+    Tambem serve de trava de numeros para a IA: o valor que o modelo devolve
+    tem de estar nesta lista.
+    """
+    return [_parse_amount(m.group(1)) for m in _NUMBER.finditer(text)]
 
 
 def resolve(text: str, sent_at: datetime, options: Options, *, default_account: str | None = None) -> Proposal | Unresolved:
@@ -88,7 +105,7 @@ def resolve(text: str, sent_at: datetime, options: Options, *, default_account: 
         # O Telegram manda `date` em segundos UTC; sem fuso nao da para saber o dia certo.
         raise ValueError("sent_at precisa ter fuso horario")
 
-    amounts = [_parse_amount(m.group(1)) for m in _NUMBER.finditer(text)]
+    amounts = amounts_in(text)
     if any(a is None for a in amounts):
         return Unresolved("valor em formato que nao reconheco")
     if len(amounts) == 0:
@@ -111,10 +128,7 @@ def resolve(text: str, sent_at: datetime, options: Options, *, default_account: 
     if len(matched_accounts) > 1:
         return Unresolved("mais de uma conta possivel: " + ", ".join(matched_accounts))
     account = matched_accounts[0] if matched_accounts else default_account
-    if account is None:
-        return Unresolved("conta nao informada")
-
-    return Proposal(
+    proposal = Proposal(
         amount=amount,
         flow=flow,
         account=account,
@@ -122,6 +136,9 @@ def resolve(text: str, sent_at: datetime, options: Options, *, default_account: 
         occurred_on=sent_at.astimezone(TZ).date(),
         description=text.strip()[:200],
     )
+    if account is None:
+        return Unresolved(NEEDS_ACCOUNT, partial=proposal)
+    return proposal
 
 
 def _parse_amount(raw: str) -> Decimal | None:
