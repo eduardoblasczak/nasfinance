@@ -73,3 +73,8 @@ demo/.wrangler/
 
 # ---- Configuracao local do Claude Code ----
 .claude/
+
+# ---- Python (agent/) ----
+__pycache__/
+*.pyc
+.venv/
