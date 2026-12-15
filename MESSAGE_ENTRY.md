@@ -1,11 +1,12 @@
 # Lançamento por mensagem — proposta
 
-> **Status: proposta.** Só as regras puras existem (`agent/`, com testes). Nada roda em produção,
-> nada mudou no backend. As decisões em aberto estão na seção 6.
+> **Status: aprovado, em implementação.** Telegram, código neste repositório e `qwen3.5:9b`
+> decididos em 15/12/2026 (seção 7). Só as regras puras existem (`agent/`, com testes). Nada roda
+> em produção, nada mudou no backend.
 
 A ideia: mandar "gastei 50 no mercado" pelo Telegram, em texto ou áudio, e o lançamento entrar
 com o valor, a categoria, a conta e a data certos. Depois, perguntar "quanto gastei com mercado
-este mês?" pelo mesmo chat. A IA roda no PC (Ollama, a mesma base do InvestAgent); o servidor
+este mês?" pelo mesmo chat, e receber dele, sem pedir, um aviso quando um gasto fugir do normal. A IA roda no PC (Ollama, a mesma base do InvestAgent); o servidor
 caseiro liga o PC por Wake on LAN quando precisa e o PC desliga sozinho ao terminar.
 
 ---
@@ -121,13 +122,65 @@ token de serviço com acesso só de leitura a elas. Fica para depois do lançame
 
 ---
 
-## 5. O que precisa ser construído
+## 5. Análise proativa
+
+"Você gastou muito com delivery nesta semana." O app já sabe calcular isso: a página de Análises
+compara o mês com a média no mesmo trecho (`/analytics/categories`) e acompanha os tetos
+(`/analytics/budget-pace`). O que falta é **avisar**, e avisar pouco.
+
+### 5.1 Quem calcula e quem escreve
+
+As contas são feitas por regra (`agent/nasagent/insights.py`), no servidor caseiro, sem o modelo.
+O modelo só **redige** o resumo a partir da lista de desvios já calculados, e a guarda de números
+confere que cada valor do texto veio dessa lista. Um modelo de 9B somando gastos erra com
+confiança, e número errado sobre dinheiro é o pior erro possível aqui.
+
+### 5.2 Dois ritmos
+
+| Saída | Quando | Precisa do PC? | O que entra |
+|---|---|---|---|
+| **Resumo semanal** | Domingo à noite (horário fixo, configurável) | Sim, uma vez por semana | Todos os desvios acima do limiar, da semana e do mês, e os tetos estourados; o modelo escreve o texto e pode sugerir onde olhar |
+| **Alerta na hora** | Depois de cada lançamento e na sincronização das 6h | **Não**: texto de modelo pronto | Só desvio grande (o dobro da média e um mínimo em reais) ou teto estourado |
+
+Cada alerta sai **no máximo uma vez por categoria e período** (`new_alerts`). O mesmo "Delivery
+acima do normal" não volta a cada pedido da semana.
+
+### 5.3 Comparações justas
+
+- **Mês:** dia 1 até hoje contra a média dos meses anteriores **no mesmo trecho**, o mesmo
+  `averageToDate` da página de Análises. Antes do dia 7 não compara: poucos dias, muito ruído.
+- **Semana:** segunda até hoje contra a média das 8 semanas anteriores **no mesmo trecho** (numa
+  quarta, de segunda a quarta de cada semana). Só compara categoria que apareceu em pelo menos 3
+  dessas semanas: gasto esporádico (presente, IPVA) não tem "normal".
+- **Limiar duplo:** proporção **e** reais. Resumo a partir de +50% e R$ 100 no mês (R$ 50 na
+  semana); alerta a partir do dobro e R$ 200 no mês (R$ 100 na semana). +60% num café de R$ 10 não
+  merece mensagem.
+- Categoria nova não é "gastou demais": o backend já a marca como nova, e o resumo pode citá-la
+  sem tom de alerta.
+- Mesmas regras de toda agregação: só despesas, ignorados fora, direção pelo `flow`.
+
+### 5.4 O tom
+
+Descreve o fato e onde olhar ("Delivery: R$ 330,00 nesta semana, R$ 170,00 acima da sua média");
+não dá bronca. Se três semanas seguidas pedirem o mesmo aviso, o resumo pode sugerir um teto para
+a categoria, que só passa a valer se você criar pela tela.
+
+### 5.5 O que fica para depois
+
+A semana é calculada no servidor caseiro a partir de `/transactions` (com ~80 lançamentos por mês,
+nove semanas cabem com folga). Se o volume crescer, vira uma rota de análise no backend, com a
+agregação no banco como as outras. As rotas de leitura precisam do mesmo token de serviço da
+seção 4.
+
+---
+
+## 6. O que precisa ser construído
 
 Em ordem, cada item entregável e verificável sozinho.
 
 | # | Peça | Observação |
 |---|---|---|
-| 1 | Regras puras ✅ | Caminho rápido e política de energia, com testes (`agent/`) |
+| 1 | Regras puras ✅ | Caminho rápido, política de energia e desvios de gasto, com testes (`agent/`) |
 | 2 | Bot no servidor | Long polling, lista de ids, fila SQLite, resposta "recebi" na hora |
 | 3 | Lançar pelo caminho rápido | `POST /quick-entry` com Service Auth + Bearer; confirmação no chat |
 | 4 | Desfazer | Rota nova e estreita, ex.: `DELETE /api/v1/quick-entry/{id}` só para `SHORTCUT` das últimas 24 h, em vez de liberar o `DELETE` geral |
@@ -135,24 +188,27 @@ Em ordem, cada item entregável e verificável sozinho.
 | 6 | Wake on LAN e desligamento | Pacote mágico pelo servidor; `shutdown /s /t 60` pelo worker, seguindo `power.py` |
 | 7 | Áudio | Transcrição local no PC (whisper.cpp ou faster-whisper); o áudio não sai de casa além do Telegram |
 | 8 | Perguntas | Seção 4 |
+| 9 | Alerta na hora | Desvios grandes e tetos estourados, texto pronto, um por período (seção 5) |
+| 10 | Resumo semanal | Horário fixo, acorda o PC, o modelo redige a partir dos desvios (seção 5) |
 
 **O valor aparece no item 3.** Com 1 a 3 prontos, as mensagens simples já lançam sem o PC.
 
 ---
 
-## 6. Decisões em aberto
+## 7. Decisões
 
-| Id | Pergunta | Opções / recomendação |
+| Id | Pergunta | Estado |
 |---|---|---|
-| M-01 | Aceitar o Telegram como fronteira (1.5)? | Aceitar, registrando aqui. Alternativa sem terceiro: o Atalho do iPhone com ditado e texto livre para uma rota nova |
-| M-02 | Onde vive o código | **Recomendo `agent/` aqui**, como a demo. O InvestAgent é só leitura por princípio (G-103) e este agente escreve |
-| M-03 | Qual modelo | Reusar o `qwen3.5:9b` (já avaliado) ou um menor que deixe a GPU mais livre. Decidir por avaliação própria, como a A1 do InvestAgent |
-| M-04 | Conta padrão | Sem conta na mensagem: usar uma conta padrão ou sempre perguntar com botões |
-| M-05 | Origem própria | Manter `SHORTCUT` ou criar `MESSAGE` (migration nova e incluir na detecção de duplicata) para saber de onde veio cada lançamento |
+| M-01 | Aceitar o Telegram como fronteira (1.5) | **Decidida em 15/12/2026:** Telegram, por enquanto. A conversa com o bot não tem criptografia ponta a ponta; isso foi aceito |
+| M-02 | Onde vive o código | **Decidida em 15/12/2026:** `agent/` neste repositório. É uma função do próprio nasFinance; o InvestAgent continua só leitura (G-103) |
+| M-03 | Qual modelo | **Decidida em 15/12/2026:** `qwen3.5:9b`, o mesmo já avaliado na A0 do InvestAgent |
+| M-04 | Conta padrão | **Padrão adotado, fácil de mudar:** sem conta na mensagem, o bot pergunta com botões das contas ativas. `default_account` no caminho rápido já aceita uma conta fixa; basta configurar |
+| M-05 | Origem própria | **Padrão adotado, fácil de mudar:** fica `SHORTCUT` por enquanto, sem migration. Criar `MESSAGE` depois exige a migration e incluir a origem na detecção de duplicata |
+| M-06 | Horário do resumo semanal | **Padrão adotado:** domingo às 20:00, configurável |
 
 ---
 
-## 7. Riscos conhecidos
+## 8. Riscos conhecidos
 
 **Wake on LAN a partir do PC desligado.** A Inicialização Rápida do Windows costuma impedir o
 WoL a partir do desligamento completo. Testar antes do item 6.
@@ -162,6 +218,9 @@ aviso de 60 s, que pode ser cancelado (`shutdown /a`).
 
 **Token do bot vazado.** Quem tiver o token lê as mensagens novas. Fica no `.env` do servidor,
 fora do Git, e a lista de ids impede que alguém use o bot para lançar.
+
+**Alerta virar ruído.** Limiar duplo, um alerta por categoria e período, e alerta só para o
+dobro da média. Se ainda assim incomodar, os limiares são constantes no topo de `insights.py`.
 
 **Apelidos.** "ifood" não casa com "Delivery". O modelo resolve; uma tabela de apelidos editável
 pode tirar esses casos do modelo depois.
