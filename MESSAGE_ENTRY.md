@@ -1,13 +1,13 @@
 # Lançamento por mensagem — proposta
 
 > **Status: aprovado, em implementação.** Telegram, código neste repositório e `qwen3.5:9b`
-> decididos em 15/12/2026 (seção 7). Só as regras puras existem (`agent/`, com testes). Nada roda
-> em produção, nada mudou no backend.
+> decididos em 15/12/2026 (seção 7). O bot existe (`agent/`, com testes) e o backend ganhou a rota
+> de desfazer. Nada roda em produção ainda: falta configurar o servidor e o PC (seção 9).
 
 A ideia: mandar "gastei 50 no mercado" pelo Telegram, em texto ou áudio, e o lançamento entrar
 com o valor, a categoria, a conta e a data certos. Depois, perguntar "quanto gastei com mercado
 este mês?" pelo mesmo chat, e receber dele, sem pedir, um aviso quando um gasto fugir do normal. A IA roda no PC (Ollama, a mesma base do InvestAgent); o servidor
-caseiro liga o PC por Wake on LAN quando precisa e o PC desliga sozinho ao terminar.
+caseiro liga o PC por Wake on LAN quando precisa e desliga o PC ao terminar, se foi ele quem ligou.
 
 ---
 
@@ -57,7 +57,7 @@ lançar, **não é preciso mudar o backend**.
 
 ---
 
-## 2. Arquitetura proposta
+## 2. Arquitetura
 
 ```mermaid
 flowchart LR
@@ -68,26 +68,25 @@ flowchart LR
     bot --> fast
   end
   subgraph pc[PC - só quando precisa]
-    worker[Worker]
-    ollama[Ollama]
-    whisper[Transcrição local]
-    worker --> ollama
-    worker --> whisper
+    ollama[Ollama qwen3.5:9b]
   end
   fast -- resolvido --> api[nasFinance /quick-entry]
   fast -- não resolvido --> q[(fila)]
-  bot -. Wake on LAN .-> pc
-  worker -- puxa pela Tailscale --> q
-  worker -- proposta --> bot
+  bot -. comando de Wake on LAN .-> pc
+  bot -- chama pela rede de casa ou Tailscale --> ollama
   bot -- valida e lança --> api
 ```
 
 - **Long polling, sem webhook.** O bot pergunta ao Telegram (`getUpdates`); nada novo exposto na
   internet. Mesma escolha da sincronização da Pluggy (PLUGGY_SYNC.md, 2.1).
-- **O PC puxa, o servidor não empurra.** O worker sobe com o Windows e esvazia a fila. O servidor
-  não precisa saber se o PC acabou de ligar; só manda o pacote mágico.
-- **Quem lança é o servidor**, depois de validar a proposta do modelo. O PC não guarda token do
+- **O servidor orquestra tudo.** Na implementação, o bot chama o Ollama do PC pela rede em vez de
+  manter um worker rodando no Windows: uma peça a menos para instalar no PC. O bot vê que o PC
+  ligou quando o Ollama responde, e consulta se há alguém logado ou a GPU ocupada por um comando
+  configurável (seção 9).
+- **Quem lança é o servidor**, depois de validar a resposta do modelo. O PC não guarda token do
   nasFinance.
+- **Ligar e desligar são comandos do servidor** (`PC_WAKE_COMMAND`, `PC_SHUTDOWN_COMMAND`): o bot
+  reaproveita o Wake on LAN que já existe em vez de reimplementar.
 
 ---
 
@@ -181,13 +180,13 @@ Em ordem, cada item entregável e verificável sozinho.
 | # | Peça | Observação |
 |---|---|---|
 | 1 | Regras puras ✅ | Caminho rápido, política de energia e desvios de gasto, com testes (`agent/`) |
-| 2 | Bot no servidor | Long polling, lista de ids, fila SQLite, resposta "recebi" na hora |
-| 3 | Lançar pelo caminho rápido | `POST /quick-entry` com Service Auth + Bearer; confirmação no chat |
-| 4 | Desfazer | Rota nova e estreita, ex.: `DELETE /api/v1/quick-entry/{id}` só para `SHORTCUT` das últimas 24 h, em vez de liberar o `DELETE` geral |
-| 5 | Worker no PC | Drena a fila, chama o Ollama com formato fixo, devolve a proposta |
-| 6 | Wake on LAN e desligamento | Pacote mágico pelo servidor; `shutdown /s /t 60` pelo worker, seguindo `power.py` |
-| 7 | Áudio | Transcrição local no PC (whisper.cpp ou faster-whisper); o áudio não sai de casa além do Telegram |
-| 8 | Perguntas | Seção 4 |
+| 2 | Bot no servidor ✅ | Long polling, lista de ids, fila SQLite, resposta na hora (`agent/nasagent/bot.py`) |
+| 3 | Lançar pelo caminho rápido ✅ | `POST /quick-entry` com Service Auth + Bearer; confirmação no chat; conta perguntada com botões |
+| 4 | Desfazer ✅ | `DELETE /api/v1/quick-entry/{id}`, só origem `SHORTCUT` e até 24 h (404 ou 409 fora disso) |
+| 5 | Modelo pelo servidor ✅ | O bot chama o Ollama do PC com formato fixo e trava de números (`llm.py`) |
+| 6 | Wake on LAN e desligamento ✅ | Comandos configuráveis (`pc.py`), seguindo `power.py`; falta ligar no servidor (seção 9) |
+| 7 | Áudio | Transcrição local no PC (whisper.cpp ou faster-whisper); por enquanto o bot pede texto |
+| 8 | Perguntas | Seção 4; por enquanto o bot responde que só lança |
 | 9 | Alerta na hora | Desvios grandes e tetos estourados, texto pronto, um por período (seção 5) |
 | 10 | Resumo semanal | Horário fixo, acorda o PC, o modelo redige a partir dos desvios (seção 5) |
 
@@ -224,3 +223,21 @@ dobro da média. Se ainda assim incomodar, os limiares são constantes no topo d
 
 **Apelidos.** "ifood" não casa com "Delivery". O modelo resolve; uma tabela de apelidos editável
 pode tirar esses casos do modelo depois.
+
+---
+
+## 9. Como ligar no servidor
+
+O passo a passo, com as variáveis, está em [`agent/README.md`](agent/README.md). Resumo do que
+depende de você, fora do código:
+
+1. Criar o bot no @BotFather e guardar o token só no `.env` do servidor.
+2. Descobrir o seu id numérico do Telegram para `TELEGRAM_ALLOWED_USER_IDS`.
+3. Criar um service token no Cloudflare Access só para o bot e incluí-lo na política do domínio.
+4. No PC: Wake on LAN ligado na BIOS e na placa de rede, Inicialização Rápida do Windows
+   desligada, e o Ollama ouvindo na rede (`OLLAMA_HOST=0.0.0.0`) com o firewall do Windows
+   liberando a porta 11434 só para o IP do servidor.
+5. No servidor: apontar `PC_WAKE_COMMAND` para o Wake on LAN que já existe e, se quiser o
+   desligamento automático, configurar o OpenSSH no Windows para `PC_STATUS_COMMAND` e
+   `PC_SHUTDOWN_COMMAND`. Sem o comando de status, o bot nunca desliga o PC.
+6. Fazer o deploy do backend com a rota de desfazer antes de ligar o bot.
